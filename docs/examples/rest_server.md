@@ -28,11 +28,49 @@ uvicorn examples.rest_server_example:app
 Requires the `server` extra: `uv sync --extra server` (or `pip install
 "linkingtk[server]"`).
 
+## Ready-made deployment
+
+[`linkingtk.server.default_app`](../reference/server.md) registers every
+linker that needs no training, model checkpoint or GPU, plus a choice of
+blocking strategies and the live Wikidata/Wikipedia sources:
+
+```bash
+uvicorn linkingtk.server.default_app:app
+```
+
+| Linker | What it does |
+| --- | --- |
+| `candidates` (alias `exact-match`) | Returns the blocking strategy's candidates as links, unscored |
+| `label-jaccard` | Best candidate by token-set Jaccard similarity of labels |
+| `label-levenshtein` | Best candidate by normalized edit-distance similarity of labels |
+| `label-levenshtein-1to1` | Same, as a globally optimal one-to-one assignment (entity alignment) |
+| `description-jaccard` | Best candidate by Jaccard similarity of descriptions (word sense alignment) |
+| `lesk` | Mention context vs. sense gloss word overlap (WSD) |
+| `llm-ea`, `llm-el`, `llm-wsd`, `llm-wsa` | An LLM picks the match; only when `LINKINGTK_LLM_MODEL` is set, e.g. `anthropic/<model>`, `openai/<model>` or `ollama/llama3.1` |
+
+| Blocking | Candidates per source entity |
+| --- | --- |
+| `exact` | Targets with an identical label (also works with a named source) |
+| `ngram` | Up to 10 sharing the most character trigrams with a label |
+| `levenshtein` | Up to 10 with the closest labels by edit distance |
+| `tfidf-label`, `tfidf-description` | Up to 10 with the most similar labels/descriptions by TF-IDF cosine |
+| `all-pairs` | Every target (small inline datasets only) |
+
+Only `exact` works with a named source such as `wikidata`; the others need
+`dataset2_entities` and return 400 otherwise. A `wordnet` source is added
+when `wn` and its `oewn:2021` lexicon are installed. For other
+combinations, call `create_default_app()`'s building blocks
+(`default_linkers`, `default_blockings`, `default_sources`) from your own
+module and pass them to `create_app` alongside your own linkers.
+
 ## Endpoints
 
 - `GET /health` -- liveness check.
 - `GET /linkers` -- names of the registered linkers.
 - `GET /sources` -- names of the registered entity sources.
+- `GET /blockings` -- names of the registered blocking strategies.
+- `GET /catalog` -- all of the above, each with its type and a short
+  description.
 - `POST /link/{linker_name}` -- runs `link()`. A `multipart/form-data`
   request with:
     - `request` (required): a JSON object with `dataset1` (a list of
@@ -40,7 +78,9 @@ Requires the `server` extra: `uv sync --extra server` (or `pip install
       entities, sent inline) or `dataset2_source` (the name of a
       pre-registered `EntitySource`, passed straight through to `link()` so
       search-based blocking still works instead of materializing every
-      candidate).
+      candidate). Optionally `blocking`, the name of a registered
+      blocking strategy; without it, the linker uses its own default
+      (usually exact label match).
     - `graph` (optional): an uploaded file with the supporting graph.
     - `graph_format` (optional, default `"triples"`): `"triples"` for a
       JSON list of `[subject, predicate, object]` triples, `"rdf"` for any
@@ -79,5 +119,16 @@ curl -X POST localhost:8000/link/my-linker \
   -F 'graph=@my_graph.ttl'
 ```
 
-Blocking-strategy selection isn't exposed over REST yet -- each linker
-always runs with its own default blocking strategy.
+## Choosing a blocking strategy
+
+Register strategies with `create_app(..., blockings={...})`, then name one
+in the request to look past exact label matches:
+
+```bash
+curl -X POST localhost:8000/link/label-levenshtein   -F 'request={"dataset1":[{"id":"s1","labels":["colour"]}],
+               "dataset2_entities":[{"id":"t1","labels":["color"]}],
+               "blocking":"levenshtein"}'
+```
+
+A strategy that can't serve the request (e.g. one that must index the whole
+target set, used with a named source) returns 400.

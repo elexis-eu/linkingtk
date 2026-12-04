@@ -10,4 +10,6 @@
 
 ::: linkingtk.blocking.embedding
 
+::: linkingtk.blocking.all_pairs
+
 ::: linkingtk.blocking.negative_sampling

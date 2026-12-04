@@ -51,17 +51,39 @@ class SchemaAlignmentResult(BaseModel):
         )
 
 
+class CatalogItem(BaseModel):
+    """One registered linker, blocking strategy or source, as listed by ``GET /catalog``."""
+
+    name: str
+    type: str
+    description: str = ""
+
+
+class Catalog(BaseModel):
+    """Response of ``GET /catalog``: everything a request can refer to by name."""
+
+    linkers: list[CatalogItem]
+    blockings: list[CatalogItem]
+    sources: list[CatalogItem]
+
+
 class LinkRequestBody(BaseModel):
     """The JSON ``request`` part of a ``POST /link/{linker_name}`` call.
 
     Exactly one of ``dataset2_entities`` (an inline target list) or
     ``dataset2_source`` (the name of a pre-registered
     [EntitySource][linkingtk.core.source.EntitySource]) must be set.
+
+    ``blocking`` optionally names a pre-registered
+    [BlockingStrategy][linkingtk.blocking.base.BlockingStrategy]; when left
+    out, the linker runs with its own default (usually
+    [ExactMatch][linkingtk.blocking.exact.ExactMatch]).
     """
 
     dataset1: list[SchemaEntity]
     dataset2_entities: list[SchemaEntity] | None = None
     dataset2_source: str | None = None
+    blocking: str | None = None
 
     @model_validator(mode="after")
     def _check_dataset2(self) -> LinkRequestBody:

@@ -4,6 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from linkingtk.algorithms.base import BaseLinker
+from linkingtk.blocking import ExactMatch, LabelOverlap
 from linkingtk.core.entity import Entity
 from linkingtk.core.result import AlignmentResult
 from linkingtk.core.source import EntitySource
@@ -15,9 +16,11 @@ class _FakeLinker(BaseLinker):
 
     def __init__(self) -> None:
         self.calls: list[tuple] = []
+        self.blockings: list = []
 
     def link(self, dataset1, dataset2, graph=None, blocking=None):
         self.calls.append((dataset1, dataset2, graph))
+        self.blockings.append(blocking)
         return [AlignmentResult(source_id="a1", target_id="b1", score=0.9)]
 
 
@@ -173,3 +176,72 @@ def test_bad_graph_format_returns_400(client: TestClient) -> None:
         files={"graph": ("graph.bin", b"data", "application/octet-stream")},
     )
     assert response.status_code == 400
+
+
+class _RejectsSourcesBlocking(ExactMatch):
+    def candidate_pairs(self, dataset1, dataset2):
+        if isinstance(dataset2, EntitySource):
+            raise TypeError("needs a list")
+        return super().candidate_pairs(dataset1, dataset2)
+
+
+@pytest.fixture
+def blocking_client(linker: _FakeLinker, source: _FakeSource) -> TestClient:
+    app = create_app(
+        linkers={"fake": linker},
+        sources={"fake-source": source},
+        blockings={"fuzzy": LabelOverlap(), "list-only": _RejectsSourcesBlocking()},
+        descriptions={"fuzzy": "Approximate label match."},
+    )
+    return TestClient(app)
+
+
+def test_list_blockings(blocking_client: TestClient) -> None:
+    assert blocking_client.get("/blockings").json() == ["fuzzy", "list-only"]
+
+
+def test_catalog(blocking_client: TestClient) -> None:
+    catalog = blocking_client.get("/catalog").json()
+    assert [item["name"] for item in catalog["linkers"]] == ["fake"]
+    assert catalog["blockings"][0] == {
+        "name": "fuzzy",
+        "type": "LabelOverlap",
+        "description": "Approximate label match.",
+    }
+    # Without an explicit description, the class docstring's first line is used.
+    assert catalog["sources"][0]["type"] == "_FakeSource"
+
+
+def test_link_without_blocking_uses_linker_default(
+    blocking_client: TestClient, linker: _FakeLinker
+) -> None:
+    body = _dataset1_body(dataset2_entities=[])
+    blocking_client.post("/link/fake", data={"request": json.dumps(body)})
+    assert linker.blockings == [None]
+
+
+def test_link_with_named_blocking(blocking_client: TestClient, linker: _FakeLinker) -> None:
+    body = _dataset1_body(dataset2_entities=[], blocking="fuzzy")
+    response = blocking_client.post("/link/fake", data={"request": json.dumps(body)})
+    assert response.status_code == 200
+    assert isinstance(linker.blockings[0], LabelOverlap)
+
+
+def test_unknown_blocking_returns_404(blocking_client: TestClient) -> None:
+    body = _dataset1_body(dataset2_entities=[], blocking="nope")
+    response = blocking_client.post("/link/fake", data={"request": json.dumps(body)})
+    assert response.status_code == 404
+
+
+def test_blocking_unsupported_for_source_returns_400(source: _FakeSource) -> None:
+    from linkingtk.algorithms.string_similarity import StringSimilarityLinker
+
+    app = create_app(
+        linkers={"jaccard": StringSimilarityLinker()},
+        sources={"fake-source": source},
+        blockings={"list-only": _RejectsSourcesBlocking()},
+    )
+    body = _dataset1_body(dataset2_source="fake-source", blocking="list-only")
+    response = TestClient(app).post("/link/jaccard", data={"request": json.dumps(body)})
+    assert response.status_code == 400
+    assert "needs a list" in response.json()["detail"]
